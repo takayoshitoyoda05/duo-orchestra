@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""fake-agy: 本物の agy の代わり（AGY_BIN で差し替える）。実装に依らないテスト用。
+
+agy-run が読む stream-json（init・step_update・result）を出す。受け取った引数・cwd・見えたファイル等は
+stream に {"event":"fake_record",...} として混ぜる（agy-run が <id>.jsonl に残す。箱の中でも外でも同じ）。
+
+環境変数（AGY_FAKE_*）:
+  MODE        ok（既定）| fail（出力して終了コード 1）| failresult（result の status を ERROR に）
+              | timeout（長く眠る）| nocid（会話 id を出さない）
+  TRICKLE     result の前に、この秒数のあいだ 0.3 秒ごとに ACTIVE の step_update を出し続ける（出力が出続ける実行）
+  DELAY       result の前に眠る秒（小数可）
+  WRITE       JSON {"相対パス": "中身"}。cwd の下にファイルを書く（write のテスト）。値が null なら消す
+  WRITE_CONT  --conversation 付き（続き）のときは WRITE の代わりにこれを書く（「1 回目は壊れたコード・続きで直す」用）
+  RULES       JSON [{"match":"依頼文に含まれる語","response":"答え"}]。先に当たったものを使う（{cwd} を置換）
+  ANSWER      答えの全文を固定（{cwd} を置換）
+  LINES       答えの前に詰める行数（長い答えのテスト）
+  NO_SUMMARY  1 なら「## 要約」を付けない
+  OBJECT      1 なら debate の検証で異議を述べる
+  DIFF        1 なら debate の反論で「残る相違点」を残す
+  PROBE       JSON [パス…]。それぞれ存在するか・大きさを記録（箱の隠し方の確認）
+  TRYWRITE    JSON [パス…]。それぞれに書けるか試し、結果を記録
+  TAMPER_GIT  1 なら cwd/.git を書き換えようとする
+  FAIL_ON     依頼文にこの語があるときだけ fail
+  USAGE       JSON {"in":..,"out":..,"think":..,"cache":..}
+"""
+import json, os, stat, sys, time, uuid
+
+E = os.environ.get
+
+
+def emit(o):
+    sys.stdout.write(json.dumps(o, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def git_text(p):
+    try:
+        with open(p, "rb") as f:
+            return f.read(100).decode("utf-8", "replace")
+    except OSError:
+        return "<unreadable>"
+
+
+def main():
+    argv = sys.argv[1:]
+    if argv and argv[0] == "usage" and "--json" in argv:
+        if E("AGY_FAKE_MODE") == "fail":
+            sys.exit(1)
+        fq = E("AGY_FAKE_QUOTA")
+        if fq is not None:
+            sys.stdout.write(fq + ("\n" if not fq.endswith("\n") else ""))
+            sys.stdout.flush()
+            sys.exit(0)
+        import datetime
+        now = datetime.datetime.now(datetime.timezone.utc)
+        t_5h = (now + datetime.timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        t_wk = (now + datetime.timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        emit({
+            "command": {
+                "data": {
+                    "groups": [{
+                        "name": "Gemini Models",
+                        "buckets": [
+                            {"id": "gemini-5h", "window": "5h", "remaining_fraction": 1.0, "reset_time": t_5h},
+                            {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 1.0, "reset_time": t_wk},
+                        ],
+                    }]
+                }
+            }
+        })
+        sys.exit(0)
+    opt = {"model": None, "add_dir": [], "settings": None, "conversation": None, "format": None, "prompt": None}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--model": opt["model"] = argv[i + 1]; i += 1
+        elif a == "--add-dir": opt["add_dir"].append(argv[i + 1]); i += 1
+        elif a == "--settings": opt["settings"] = argv[i + 1]; i += 1
+        elif a == "--conversation": opt["conversation"] = argv[i + 1]; i += 1
+        elif a == "--output-format": opt["format"] = argv[i + 1]; i += 1
+        elif a == "-p": opt["prompt"] = argv[i + 1]; i += 1
+        i += 1
+    prompt = opt["prompt"] or ""
+    cwd = os.getcwd()
+    mode = E("AGY_FAKE_MODE", "ok")
+    home = os.path.expanduser("~")
+    convdir = os.path.join(home, ".gemini", "antigravity-cli", "conversations")
+    cid = opt["conversation"] or ("fake-conv-" + uuid.uuid4().hex[:12])
+    t_start = time.time()
+
+    # --- cwd にファイルを書く / 試しに書く
+    wrote = []
+    wspec = E("AGY_FAKE_WRITE_CONT") if (opt["conversation"] and E("AGY_FAKE_WRITE_CONT")) else E("AGY_FAKE_WRITE")
+    for p, c in (json.loads(wspec or "{}")).items():
+        try:
+            full = os.path.join(cwd, p)
+            if c is None:
+                os.unlink(full)
+            else:
+                os.makedirs(os.path.dirname(full), exist_ok=True)
+                with open(full, "w") as f:
+                    f.write(c)
+            wrote.append(p)
+        except OSError:
+            pass
+    if E("AGY_FAKE_TAMPER_GIT"):
+        try:
+            g = os.path.join(cwd, ".git")
+            if os.path.isdir(g) and not os.path.islink(g):
+                import shutil; shutil.rmtree(g)
+            elif os.path.lexists(g):
+                os.unlink(g)
+            with open(g, "w") as f:
+                f.write("gitdir: /nonexistent/elsewhere\n")
+        except OSError:
+            pass
+    trywrite = {}
+    for p in json.loads(E("AGY_FAKE_TRYWRITE") or "[]"):
+        try:
+            with open(p, "w") as f:
+                f.write("x")
+            trywrite[p] = True
+        except OSError:
+            trywrite[p] = False
+    probe = {}
+    for p in json.loads(E("AGY_FAKE_PROBE") or "[]"):
+        try:
+            with open(p, "rb") as f:
+                probe[p] = {"exists": True, "size": len(f.read(10_000_000))}
+        except IsADirectoryError:
+            probe[p] = {"exists": True, "dir": True}
+        except OSError:
+            probe[p] = {"exists": False}
+
+    # --- 見えたファイル
+    files, heads, n = [], {}, 0
+    for cur, dirs, names in os.walk(cwd):
+        dirs.sort()
+        for nm in sorted(names):
+            q = os.path.join(cur, nm)
+            r = os.path.relpath(q, cwd)
+            n += 1
+            if len(files) < 400:
+                files.append(r)
+            try:
+                if os.path.islink(q):
+                    heads[r] = "->" + os.readlink(q)
+                elif not stat.S_ISREG(os.lstat(q).st_mode):
+                    heads[r] = "(not a regular file)"
+                elif os.path.getsize(q) <= 300 and len(heads) < 200:
+                    with open(q, "rb") as f:
+                        heads[r] = f.read().decode("utf-8", "replace")
+            except OSError:
+                pass
+    gitpath = os.path.join(cwd, ".git")
+    cid_ok = False
+    try:
+        cid_ok = os.path.isfile(os.path.join(convdir, cid + ".db"))
+    except OSError:
+        pass
+    cidf = {} if mode == "nocid" else {"conversation_id": cid}
+    emit({"event": "init", **cidf,
+          "init": {"model": opt["model"], "cwd": cwd, "tools": ["read_file"], "permission_mode": "request-review"}})
+    emit({"event": "fake_record", "argv": argv, "model": opt["model"], "add_dir": opt["add_dir"], "cwd": cwd,
+          "settings": json.loads(opt["settings"]) if opt["settings"] else None, "conversation": opt["conversation"],
+          "prompt": prompt, "files": files, "nfiles": n, "heads": heads, "wrote": wrote, "probe": probe,
+          "trywrite": trywrite, "conv_found": cid_ok, "t_start": t_start,
+          "git_text": git_text(gitpath),
+          "env": {k: v for k, v in os.environ.items() if k.startswith("AGY_") or k in ("HOME",)},
+          "env_all": dict(os.environ)})
+    emit({"event": "step_update", "step_update": {**cidf, "step_index": 0, "state": "DONE", "step_type": "user_input"}})
+    emit({"event": "step_update", "step_update": {**cidf, "step_index": 1, "state": "ACTIVE", "step_type": "tool", "tool_name": "read_file", "tool_info": {"name": "read_file", "parameters": {"Path": "src/a.py"}}}})
+    emit({"event": "step_update", "step_update": {**cidf, "step_index": 1, "state": "DONE", "step_type": "tool", "tool_name": "read_file", "duration_seconds": 0.1, "tool_info": {"name": "read_file", "parameters": {"Path": "src/a.py"}, "output": "3 lines"}}})
+    emit({"event": "step_update", "step_update": {**cidf, "step_index": 2, "state": "DONE", "step_type": "agent_response", "duration_seconds": 1.0, "usage": {"input_tokens": 10, "output_tokens": 5, "thinking_tokens": 1, "cache_read_tokens": 0, "total_tokens": 16}}})
+
+    if E("AGY_FAKE_FAIL_ON") and E("AGY_FAKE_FAIL_ON") in prompt:
+        mode = "fail"
+    if mode == "timeout":
+        time.sleep(600)
+    if mode == "fail":
+        print("fake-agy: boom (simulated failure)")
+        sys.exit(1)
+    if E("AGY_FAKE_DELAY"):
+        time.sleep(float(E("AGY_FAKE_DELAY")))
+    if E("AGY_FAKE_TRICKLE"):
+        end = time.time() + float(E("AGY_FAKE_TRICKLE"))
+        while time.time() < end:
+            emit({"event": "step_update", "step_update": {**cidf, "step_index": 3, "state": "ACTIVE", "step_type": "agent_response", "text_delta": "."}})
+            time.sleep(0.3)
+
+    # --- 会話の写し（箱の中なら本物の ~/.gemini には入らず使い捨ての状態に入る）
+    turns = 1
+    dbp = os.path.join(convdir, cid + ".db")
+    try:
+        if os.path.isfile(dbp):
+            turns = json.load(open(dbp)).get("turns", 0) + 1
+        os.makedirs(convdir, exist_ok=True)
+        with open(dbp, "w") as f:
+            json.dump({"turns": turns}, f)
+    except (OSError, ValueError):
+        pass
+
+    # --- 答え
+    first = prompt.split("\n", 1)[0][:80]
+    resp = None
+    for r in json.loads(E("AGY_FAKE_RULES") or "[]"):
+        if r["match"] in prompt:
+            resp = r["response"]
+            break
+    if resp is None and E("AGY_FAKE_ANSWER") is not None:
+        resp = E("AGY_FAKE_ANSWER")
+    if resp is None:
+        if "指摘を信じずに独立に確かめる" in prompt:
+            resp = ("## 判定\n| # | 指摘（20 字以内） | 判定 | 根拠（確かめたこと・path:line） |\n|---|---|---|---|\n"
+                    "| 1 | one | 本物 | a.py:1 |\n| 2 | two | 誤り | a.py:2 |\n| 3 | three | 本物 | a.py:3 |\n| 4 | four | 要判断 | a.py:4 |\n"
+                    "## 本物\n- #1 REAL-ONE（再現: x → y）\n- #3 REAL-THREE\n## 要判断\n- #4 UNSURE-FOUR\n")
+        elif "異議なし" in prompt and "誤り・抜け" in prompt:
+            resp = ("- OBJECTION-A: 統合案の主張 2 は元の答えと違う\n" if E("AGY_FAKE_OBJECT") else "異議なし\n")
+        elif "相手の答えが下にある" in prompt:
+            resp = ("## 各主張への応答\n同意\n## 直した答え\n## 結論\nC-R1\n## 不確かな点\nなし\n## 残る相違点\n"
+                    + ("相違 X が残る（根拠…）\n" if E("AGY_FAKE_DIFF") else "なし\n"))
+        elif "問いに答える" in prompt and "## 不確かな点" in prompt:
+            resp = "## 結論\nCARBON-R0-CONCLUSION\n## 主張\n- c1（根拠: x、確度: 確認済み、反証: y）\n## 不確かな点\nなし\n"
+        else:
+            resp = f"## 答え\nfake-agy answer to: {first}\n"
+            if opt["conversation"]:
+                resp += f"（会話 {cid} の {turns} 回目）\n"
+    resp = resp.replace("{cwd}", cwd)
+    pad = "".join(f"pad line {k}\n" for k in range(int(E("AGY_FAKE_LINES") or 0)))
+    if E("AGY_FAKE_ANSWER") is None and "指摘を信じずに" not in prompt and "## 要約" not in resp and not E("AGY_FAKE_NO_SUMMARY"):
+        resp = pad + resp + "## 要約\n- fake 要約 1\n- fake 要約 2\n"
+    else:
+        resp = pad + resp
+    u = json.loads(E("AGY_FAKE_USAGE") or "{}")
+    # 本物の agy の usage は会話の累積（--continue するほど増える）。n 回目は n 倍にして似せる
+    u = {k: v * turns for k, v in u.items()}
+    cum = turns
+    ev = {"event": "result", "result": {
+        "conversation_id": cid, "status": "ERROR" if mode == "failresult" else "SUCCESS", "response": resp,
+        "duration_seconds": 1.0, "num_turns": turns,
+        "usage": {"input_tokens": u.get("in", 1000 * cum), "output_tokens": u.get("out", 200 * cum), "thinking_tokens": u.get("think", 50 * cum),
+                  "cache_read_tokens": u.get("cache", 30 * cum), "total_tokens": 1200 * cum}}}
+    if mode == "nocid":
+        del ev["result"]["conversation_id"]
+    emit({"event": "fake_end", "t_end": time.time()})
+    emit(ev)
+
+
+main()

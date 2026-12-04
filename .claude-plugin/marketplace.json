@@ -1,0 +1,14 @@
+{
+  "name": "duo-orchestra",
+  "description": "Claude と Gemini を指揮して仕事を振る Claude Code プラグイン",
+  "owner": {
+    "name": "Taka"
+  },
+  "plugins": [
+    {
+      "name": "duo-orchestra",
+      "source": "./plugins/duo-orchestra",
+      "description": "Opus を指揮役に、Claude の部下（Haiku・Sonnet・Opus）と Gemini（Hydrogen / Neon / Carbon）へ低コストで仕事を振る"
+    }
+  ]
+}

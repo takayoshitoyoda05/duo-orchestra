@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""fake-claude: debate 用の claude -p の代わり（AGY_CLAUDE_BIN で差し替える）。
+stdin の依頼文に答え、--output-format json の形（result・total_cost_usd・usage・session_id）を返す。
+
+環境変数:
+  AGY_FAKE_CLAUDE_LOG    呼び出しを 1 行 1 JSON で追記するファイル（args・cwd・prompt）
+  AGY_FAKE_CLAUDE_STATE  session ごとの回数を持つディレクトリ（必須。累計の費用 = 0.10 USD × 回数 を返す）
+  AGY_FAKE_CLAUDE_RULES  JSON [{"match":"依頼文に含む語","response":"答え"}]（先に当たったものを使う）
+  AGY_FAKE_CLAUDE_MODE   ok（既定）| fail（is_error で終了コード 1）| garbage（JSON でない）| sleep
+  AGY_FAKE_CLAUDE_FAIL_ON  依頼文にこの語があるときだけ fail
+  AGY_FAKE_CLAUDE_DIFF   1 なら反論の答えに「残る相違点」を残す
+"""
+import json, os, sys, time
+
+E = os.environ.get
+argv = sys.argv[1:]
+opt = {"model": None, "resume": None, "session": None, "format": None}
+i = 0
+while i < len(argv):
+    a = argv[i]
+    if a == "--model": opt["model"] = argv[i + 1]; i += 1
+    elif a == "--resume": opt["resume"] = argv[i + 1]; i += 1
+    elif a == "--session-id": opt["session"] = argv[i + 1]; i += 1
+    elif a == "--output-format": opt["format"] = argv[i + 1]; i += 1
+    elif a in ("--tools", "--permission-mode", "--setting-sources"): i += 1
+    i += 1
+prompt = sys.stdin.read()
+sid = opt["resume"] or opt["session"] or "none"
+st = E("AGY_FAKE_CLAUDE_STATE") or "/tmp"
+sf = os.path.join(st, "claude-" + sid)
+n = int(open(sf).read()) if os.path.exists(sf) else 0
+log = E("AGY_FAKE_CLAUDE_LOG")
+if log:
+    with open(log, "a") as f:
+        f.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "prompt": prompt, "session": sid, "resume": bool(opt["resume"]),
+                            "known_session": n > 0, "model": opt["model"], "n": n + 1}, ensure_ascii=False) + "\n")
+mode = E("AGY_FAKE_CLAUDE_MODE", "ok")
+fo = E("AGY_FAKE_CLAUDE_FAIL_ON")
+if fo and fo in prompt:
+    mode = "fail"
+if opt["resume"] and n == 0:
+    print(json.dumps({"type": "result", "is_error": True, "result": "no such session"}))
+    sys.exit(1)
+if mode == "sleep":
+    time.sleep(600)
+if mode == "garbage":
+    print("this is not json")
+    sys.exit(0)
+if mode == "fail":
+    print(json.dumps({"type": "result", "is_error": True, "result": "fake-claude: boom"}))
+    sys.exit(1)
+n += 1
+open(sf, "w").write(str(n))
+resp = None
+for r in json.loads(E("AGY_FAKE_CLAUDE_RULES") or "[]"):
+    if r["match"] in prompt:
+        resp = r["response"]
+        break
+if resp is None:
+    if "資料だけを根拠に" in prompt:
+        resp = "## 結論\nFABLE-R0-CONCLUSION\n## 主張\n- f1（根拠: x、確度: 確認済み、反証: y）\n## 不確かな点\nなし\n"
+    elif "相手の答えが下にある。相手の各主張" in prompt:
+        resp = ("## 各主張への応答\n同意\n## 直した答え\n## 結論\nF-R1\n## 残る相違点\n"
+                + ("相違 Y が残る\n" if E("AGY_FAKE_CLAUDE_DIFF") else "なし\n"))
+    elif "最終回答を 1 つ書く" in prompt:
+        resp = "# 最終回答 FABLE-SYNTHESIS\n本文\n## 合意した点\n- a\n## 残る相違点（双方の根拠）\n- なし\n## 確かめるべきこと\n- なし\n"
+    elif "検証した結果が下にある" in prompt:
+        resp = "# 最終回答 FABLE-REVISED\n本文（手直し後）\n## 取り入れなかった指摘\n- なし\n"
+    else:
+        resp = "fake-claude generic answer\n"
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": resp,
+                  "total_cost_usd": round(0.10 * n, 4), "num_turns": 1, "session_id": sid,
+                  "usage": {"input_tokens": 500, "output_tokens": 100, "cache_read_input_tokens": 20}}, ensure_ascii=False))

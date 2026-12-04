@@ -1,0 +1,111 @@
+使い方:
+  agy-run.sh <model[:effort]> <read|write> "<依頼文>" [--auto] [--dir <path>] [--allow-secrets] [--continue <id>]
+                                  [--files <p1> <p2> ...] [--out <path>] [--redact-map <file.tsv>] [--deny <語>]
+                                  [--test "<シェルのコマンド>" [--fix-rounds N]] [--kind <種類>] [--attach <パス>[:<行>-<行>] ...]
+                                  # --test は write のみ。--attach は作業場所の外のファイル（の行）を読むだけの資料として依頼文に載せる
+                                  # （合計 64KB まで・テキストだけ・名前が秘密情報のファイル・資格情報の置き場（.ssh・.aws など）は、リンクの先も含めて拒む・依頼文と同じ点検を通る。batch は "attach": [...]）
+  agy-run.sh batch <tasks.json> [--json]   # 複数の依頼を並列で流す（同時に AGY_PARALLEL 個まで・既定 3）
+                              # --json: 最後の 1 行に依頼の順の結果 {"tasks":[{i,spec,mode,rc,id,status,test_ok,branch,worktree}],ok,fail,timeout,blocked}（branch・worktree は write だけ。test_ok は --test の合否・無ければ null）。子の WARN・ERROR の行も各依頼の出力に添える
+  agy-run.sh clean [--days N] [--all]   # 記録の掃除（runs・conv・bundles の N 日（既定 7）より古いもの。--all は全部。uv キャッシュは 30 日使っていないもの）
+  agy-run.sh debate "<問い>" (--files <p1> ...| --dir <path>) [--rounds N] [--carbon <effort>]
+                   [--fable-model <id>] [--out <path>] [--redact-map <file.tsv>] [--deny <語>] [--allow-secrets]
+                   # Claude（Fable）と Carbon が同じ資料で議論し、合意点と相違点をまとめる（手動のみ・read のみ・--auto 不可）
+  agy-run.sh verify <id> [--spec hydrogen|neon[:effort]] [--files ...|--dir <path>] [--out <path>]
+                   # read の指摘を別のモデル（既定は指摘と別のモデル：Hydrogen の指摘なら neon:medium、ほかは hydrogen:high）に独立に確かめさせ、本物と要判断だけ返す
+  agy-run.sh review "<依頼>" [--files <p1> ... | --dir <path>] [--n 3] [--spec hydrogen:medium] [--verify-spec neon:medium] [--kind <種類>]
+                   [--angles "観点1,観点2,..."] [--focus "<パス・glob,...>"] [--redact-map <file.tsv>]
+                   [--out <path>] [--allow-secrets]
+                   # （Rust 版だけ）観点を 1 つずつ足した read を n 本並列で流し、答えを連ねて別のモデルに確かめさせる
+  agy-run.sh handoff <rid> [--to <haiku|sonnet|opus|hydrogen|neon>] [--kind <種類>]
+                              # 止まった write（時間切れ・失敗・テストが通らない）を別の担当に途中から引き継ぐ。
+                              # 引き継ぎメモ <記録の場所>/runs/<rid>.handoff.md（元の依頼・状態・差分・最後のテスト・答えの末尾）を書き、
+                              # 1 行目に次の担当（--to 無しなら route と同じ順位で、止まった担当を除いた 1 位）、次にそのまま使える呼び方。
+                              # Gemini には write "<依頼>" --from <rid> を、Claude には Agent の依頼文を出す。write 以外・無い rid は ERROR（終了コード 2）
+  agy-run.sh advise "<問い>" [--from <write の id>] [--to fable|carbon] [--deny <語>] [--force]
+                              # 助言役（Fable か Carbon）に短い見立て（15 行まで・コードは書かせない）を聞く。--from なら元の依頼・差分・
+                              # 最後のテストの出力を材料に足す。--to が無ければ残り枠で選ぶ（4 回に 1 回はもう一方）。秘密情報らしいものがあれば聞かない。
+                              # --test の直しが 1 回失敗したとき・handoff の前は自動で 1 回聞く（AGY_ADVISOR=0 で止める、=fable|carbon で固定）。
+                              # 上限: 1 つの作業（--from の続きも同じ）で AGY_ADVISOR_PER_TASK（既定 2）、全体で 1 時間に AGY_ADVISOR_PER_HOUR（既定 6）。
+                              # 手で呼ぶときも同じ上限（超えるなら --force）。テストの時間切れでは聞かない。待ちは AGY_ADVISOR_TIMEOUT（既定 120 秒）、
+                              # 失敗したらもう一方へ 1 回だけ（--to・AGY_ADVISOR で固定したときは回さない）
+  agy-run.sh stats            # モデル別の呼び出し回数とトークン（直近24時間・全期間）と、model:effort 別の平均。
+                              # outcomes.csv があれば最後に「指摘の当たり」（verify・review の 本物/誤り/要判断 を target の model:effort 別に）
+  agy-run.sh budget [auto|claude|gemini|balanced]
+                              # どちらの枠（Claude / Gemini）を節約するかの配分を表示・設定（既定 auto、AGY_BUDGET が優先）
+  agy-run.sh quota [--refresh]
+                              # Claude と Gemini の残り枠・自動判定・1 回あたりの消費（中央値）を表示
+  agy-run.sh route <impl|impl-repo|debug|perf|review|grade|ask|read|handoff> [--files <パス…> | --dir <パス>] [--parallel N] [--only gemini|claude] [--json]
+                              # --only: 候補をその側だけに絞る（道具が側を決めているとき。片寄りを避ける入れ替えもしない。--parallel とは併用不可）
+                              # 今の配分・タスクの中身・実績・トークンの費用に応じた担当とやり方を表示（
+                              # --files・--dir があれば対象の行数で目安を伸縮し、review の振り分けにも使う）。
+                              # 出力: 1 行目 担当、次点、配分、対象、実績、目安（上位 3 候補の目安トークン・目安の時間・費用）。
+                              # Claude に余裕があるとき（Ultra、または Claude を節約しない配分）、Claude の候補同士は期待時間の短い順（「順位:」の行）。Claude と Gemini の間・debug・review は従来どおり
+                              # 単価の重みは AGY_PRICE_<名前大文字>（HAIKU=1 SONNET=3 OPUS=5 HYDROGEN=1 NEON=3 REVIEW=1 SELF=5）で上書き
+  agy-run.sh route --result <種類> <haiku|sonnet|opus|self|hydrogen|neon|review> <ok|ng> [--seconds N] [--tokens N] [--reason R]
+                              # 実績を $XDG_STATE_HOME/agy-run/routes.csv に 1 行足す（ok|ng 以外は ERROR・終了コード 2）。
+                              # --reason は ng の理由（blocked|infra|quota|timeout|test|model）。blocked・infra・quota は成功率の n に入れない
+  agy-run.sh statusline       # Claude Code の statusLine 用（標準入力の JSON を読み 1 行で出す）
+
+  model : hydrogen | neon | carbon
+  effort: low | medium | high | xhigh（省略時はモデルの既定。carbon に xhigh は無い）
+  --auto: Opus の自動判断による呼び出し（記録用。Carbon は自動不可）
+  --dir <path>: read のときだけ。worktree を作らず、そのディレクトリをそのまま見せる
+                （git に入っていないファイルを読ませたいとき・資料の束だけ渡したいとき）
+  --allow-secrets: 渡す前の点検で秘密情報らしいものが見つかっても進める（ユーザーが認めたときだけ）
+  --from <rid>: write のときだけ。止まった write（ブランチ agy/<rid>）の先端から新しい worktree・ブランチを作り、
+                   引き継ぎメモ（無ければその場で作る）を依頼文の先頭に付けて別の担当に渡す。前の worktree・ブランチは触らない。
+                   --continue とは併用不可（--continue は同じ会話・worktree の続き）。batch のキーにも "from"
+  --continue <id>: 前の実行（1 行目の id）の会話の続き。mode は同じにする。--dir は付けない（前と同じ場所）。
+                   依頼文は追加の指示。会話の写しは箱の中でだけ使う（<記録の場所>/conv/）
+  --files <p1> <p2> ...: read のときだけ（--dir・--continue とは併用不可。次の --オプション までがパス）。
+                   ファイル・ディレクトリ（cwd からの相対パス）を <記録の場所>/bundles/<id>/ に写して見せる。
+                   リポジトリ（git 外なら cwd）の外は断る。リンクは辿らない（中を指すものだけ中身を写す・外は止める）。
+                   写しの中の $HOME は ~ に置き換え、ユーザー名が残るファイルは警告。束は残る（--continue 可・clean で消す）
+  オプションの順: <mode> の後なら、値を 1 つ取るもの・値なしのもの（--dir --out --continue --auto など）は依頼文の前に置いてもよい
+                   （--ではじまらない最初の語が依頼文）。--files は可変長なので依頼文の後に置く（前に置けるのは次が -- オプションのときだけ）。
+                   例: agy-run.sh neon read "依頼文" --dir src --continue <id>
+  --deny <語>: 送る前に止める語（何度でも）。AGY_DENY_WORDS（カンマか改行区切り）と
+                   $XDG_CONFIG_HOME/agy-run/deny-words（無ければ ~/.config/agy-run/deny-words。1 行 1 語・# 始まりと空行は無視）も合わせる。
+                   見せる中身のファイルの中身とパス・依頼文を、大文字小文字を区別せずに部分一致で調べ、
+                   あれば BLOCKED（終了コード 4）。--allow-secrets でも飛ばせない。語そのものは出力に書かない（出どころ「deny-words の 3 行目」「--deny の 2 つ目」「AGY_DENY_WORDS の 1 つ目」だけ）。debate でも効く
+  環境変数 AGY_WARN_FILES: read で渡すファイルがこの数（既定 80）を超えたら stderr に WARN（止めない）
+  --test "<cmd>": write のときだけ（Rust 版だけ）。write のあと worktree でそのシェルのコマンドを箱の中（ホーム・/tmp を隠し worktree だけ書ける・
+                   ネットなし）で流し、0 以外なら出力の先頭 40 行と末尾 80 行（16KB まで）を渡して同じ会話・worktree・ブランチで直させ、再テスト。
+                   コマンドは worktree の最上位（リポジトリの最上位にあたる場所）で動く。パスはそこからの相対で書く（agy-run を呼んだ
+                   サブディレクトリではない）。見えるのは最新コミットのファイルだけ（未コミット・点検で隠したもの・リポジトリの外は見えない。
+                   テストの道具はコミットしておく）。
+                   --fix-rounds N は直す回数の上限（0〜5・既定 2）。--continue の write にも付けられる。箱は agy と同じ隠し方で、各テストの前に点検し直す（秘密情報らしいものがあれば BLOCKED・終了コード 4）。
+                   箱が使えない（bwrap 無し・AGY_SANDBOX=0）と ERROR（終了コード 2）。箱なしで流すなら AGY_TEST_UNBOXED=1（警告つき・環境変数は最小限）。
+                   時間の上限は AGY_TEST_TIMEOUT（既定 600 秒）。出力は runs/<id>.test<k>.log。手直しでテストらしいファイルが変わったら WARN。
+                   最初のテストが落ちたら元のコミットでも流し（AGY_TEST_BASELINE=0 で切る）、同じ失敗なら手直しを 1 回だけ回し、まだ同じなら終了コード 1（理由 infra）。前回と同じ失敗でも打ち切る。
+                   終了コードはテストが最後に通れば 0、通らなければ 1。read に付けたら ERROR（終了コード 2）
+  --out <path>: 答えの全文（.md）をそのパスにも写す（worktree・束の中、既存のディレクトリは断る）
+  --kind <種類>: 実行結果を route の実績（routes.csv）に 1 行記録する（impl|impl-repo|debug|perf|review|grade|ask|read|handoff）。--test のときは手直しを含めた全体で 1 行。
+                 ng には理由（reason 列）が付く。review にも付けられる（担当は review）
+  環境変数 AGY_PRESEND_CMD: 組み込みの点検の後に「そのコマンド <見せる場所>」を箱の外で動かす（cwd はリポジトリ）。
+                   0 以外・時間切れ（300 秒）・起動失敗なら BLOCKED（終了コード 4）。--allow-secrets でも飛ばせない
+  review: --focus は重く読む対象（例 "src/**/*.a,lib/"）。指摘はまずそこから探させ、テストなど他は材料として使わせる（見せる範囲は変えない）。無指定でも、テストと本体が混ざるときは本体を優先させる。
+  review: --angles は観点をカンマ（全角の「、」も可）で区切って指定する（既定は 仕様・境界値／安全・パス／エラー処理・一貫性 の 3 つ）。
+          指定すると n の既定はその個数。--n も指定したら n 本で観点を繰り返す（最大 10）。各担当の依頼文と出力の担当の行に観点が出る
+  --redact-map <file.tsv>: --files の束（debate・review の束も）だけに当てる置き換え表。各行「元の文字列<TAB>置き換え」
+                   （# で始まる行と空行は無視）。束を作った直後・点検と AGY_PRESEND_CMD の前に、束の中の普通のテキスト
+                   ファイル（NUL を含まない）の中身とファイル名・ディレクトリ名に、長い文字列から先に当てる。
+                   「置き換え: N 件（M ファイル）」を出す。表ファイル自体は束から除く。--dir・worktree の本物は書き換えない
+                   （--files 以外で指定したら ERROR・終了コード 2。表の書式誤りも ERROR）。答えの中の置き換え後の文字列は元に戻さない
+  環境変数 AGY_PASS_ENV="A,B": 箱の中の agy・テストに追加で渡す環境変数の名前。箱は環境変数を空にして、PATH・HOME・LANG・LC_*・TERM・TZ・USER・LOGNAME
+                   （agy には加えて認証・通信に要るもの）だけを渡す。答え（runs/<id>.md）と write の差分に秘密情報らしい文字列があれば WARN（止めない・meta に記録）
+  -h, --help: 各サブコマンドの使い方（この表の該当部分）を出して終了コード 0
+  debate: 資料は --files か --dir で必ず指定（Fable にはツールを渡さず、資料を本文に埋め込む。合計は
+          AGY_DEBATE_MAX_BYTES（既定 300000）まで）。--rounds は反論の往復の上限（既定 1・双方「相違点なし」なら早く終わる）、
+          --carbon は Carbon の深さ（既定 medium）、--fable-model の既定は claude-fable-5-2。
+          記録は runs/<id>.debate.md。Fable の呼び出しは usage.csv に model=fable・mode=debate で残る。
+          AGY_CLAUDE_BIN で claude の場所、AGY_FABLE_TIMEOUT（既定 600 秒）で 1 回あたりの制限を変えられる
+  環境変数 AGY_STALL_SECS（既定 600・0 で無効）: agy の出力がこの秒数続けて増えなければ打ち切る（status stalled・終了コードは時間切れと同じ 1。
+                   途中までの答えと write の変更は残る）。実行ごとの最長の黙り秒は meta の max_silence
+  clean: runs/* と conv/*.db と bundles/* を消す（wt は触らない。残った write の worktree・ブランチは消し方を表示）。強制終了で残る一時の agy 状態（$TMPDIR/agy-state.*・3 時間より古い自分のもの）・基準の実行の作業場所（wt/<id>-base・3 時間より古いもの）・終わった実行の印（active）も消す
+  batch の tasks.json: [{"spec":"neon:high","mode":"read","task":"...","dir":任意,"auto":任意,
+                         "continue":任意,"allow_secrets":任意,"files":[任意],"out":任意,
+                         "test":任意（write のみ）,"fix_rounds":任意（0〜5）,"kind":任意,"deny":[任意],"from":任意}, ...]
+  budget: auto=残り枠と戻るまでの時間から自動で決める / claude=Claude の枠を節約し Gemini に寄せる / gemini=Gemini の枠を節約し Claude（Sonnet）に寄せる / balanced=速さと品質で選ぶ。
+          設定ファイルは $XDG_CONFIG_HOME/agy-run/budget（無ければ ~/.config/agy-run/budget）
+
