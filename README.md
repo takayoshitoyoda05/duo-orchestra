@@ -15,7 +15,9 @@ Claude subagents (Haiku / Sonnet / Opus) and Google's Gemini models (Hydrogen / 
   - You can add your own stop words (`--deny`, `AGY_DENY_WORDS`) and your own pre-send command (`AGY_PRESEND_CMD`).
   - Gemini runs inside a bubblewrap sandbox. It cannot see your home directory, other repos, `/run`, or the caller's environment variables, and it can only write to its worktree.
   - Tests run in the same sandbox without network access.
-  - A `PreToolUse` hook asks you before the sandbox or the checks are weakened.
+  - A `PreToolUse` hook only lets a few explicit, simple `agy-run.sh` call shapes through without asking; any other command that runs the plugin's scripts or touches its config asks you first. Read-only commands are left alone.
+  - Checks that could not be completed (file-count limit reached, links pointing outside, special files) are never bypassed by `--allow-secrets`.
+  - The write sandbox no longer allows `python3`, `pytest` or `uv` by default (add them with `AGY_WRITE_COMMANDS` if you accept the risk). The sandbox that runs your tests does not get the Gemini sign-in files.
 
 ## Requirements
 
