@@ -153,8 +153,8 @@ pub fn do_review(env: &Env, args: &[String]) -> i32 {
     });
     let have_bwrap = which("bwrap").is_some();
     if c.sandbox != "0" && !have_bwrap {
-        // 箱なしで黙って進めない（守りが agy の deny 設定だけになる）。箱なしは利用者が AGY_SANDBOX=0 で選ぶ
-        die("ERROR: bwrap（bubblewrap）が無いので箱を作れない。入れる（例: apt install bubblewrap）か、箱なしで動かすなら利用者の判断で AGY_SANDBOX=0", 2);
+        // 箱なしで黙って進めない（守りが agy の deny 設定だけになる）。箱なしにするかは利用者が決める
+        die("ERROR: bwrap（bubblewrap）が無いので箱を作れない。入れる（例: apt install bubblewrap）か、利用者に見せて判断を仰ぐ", 2);
     }
     let use_box = c.sandbox != "0" && have_bwrap;
     if use_box && !c.home_ok {
@@ -210,7 +210,7 @@ pub fn do_review(env: &Env, args: &[String]) -> i32 {
     }
     if let Some(m) = &mdir {
         let (_f, _sk, hits) = inspect_dir(m, use_box, &[], &bhits);
-        if !hits.is_empty() && !allow {
+        if crate::scan::must_block(&hits, allow) {
             if let Some(g) = &bguard {
                 g.clean_now();
             }
@@ -218,7 +218,7 @@ pub fn do_review(env: &Env, args: &[String]) -> i32 {
             for h in hits.iter().take(20) {
                 say(&format!("  {}", h));
             }
-            say("ユーザーに見せて確認すること。対象を絞るか、問題なければ --allow-secrets を付けて呼び直す");
+            say("ユーザーに見せて判断を仰ぐこと（司令塔が自分で回避しない）");
             record_review(&kind, false, 0, None, Some("blocked"));
             return 4;
         }

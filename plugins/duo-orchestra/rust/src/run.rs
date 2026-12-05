@@ -547,8 +547,8 @@ pub fn run_one(env: &Env, argv: &[String]) -> i32 {
     // ---- 箱を使うか
     let have_bwrap = which("bwrap").is_some();
     if c.sandbox != "0" && !have_bwrap {
-        // 箱なしで黙って進めない（守りが agy の deny 設定だけになる）。箱なしは利用者が AGY_SANDBOX=0 で選ぶ
-        die("ERROR: bwrap（bubblewrap）が無いので箱を作れない。入れる（例: apt install bubblewrap）か、箱なしで動かすなら利用者の判断で AGY_SANDBOX=0", 2);
+        // 箱なしで黙って進めない（守りが agy の deny 設定だけになる）。箱なしにするかは利用者が決める
+        die("ERROR: bwrap（bubblewrap）が無いので箱を作れない。入れる（例: apt install bubblewrap）か、利用者に見せて判断を仰ぐ", 2);
     }
     let use_box = c.sandbox != "0" && have_bwrap;
     if use_box && !c.home_ok {
@@ -799,14 +799,14 @@ pub fn run_one(env: &Env, argv: &[String]) -> i32 {
             for l in &labels {
                 say(&format!("  依頼文: {}", l));
             }
-            say("依頼文から値を外して呼び直す。問題なければ --allow-secrets を付けて呼び直す");
+            say("ユーザーに見せて判断を仰ぐこと（司令塔が自分で回避しない）");
             return 4;
         }
     }
     if mode == "read" && files.len() > c.warn_files {
         say_err(&format!("WARN: ファイル {} 個。時間切れになりやすいので分けて頼むか --files で絞る", files.len()));
     }
-    if !hits.is_empty() && !allow_secrets {
+    if crate::scan::must_block(&hits, allow_secrets) {
         drop_worktree(&dir_);
         say(&format!("BLOCKED: 渡す範囲に秘密情報らしいもの・点検しきれないものがある（{}）", shown));
         for h in hits.iter().take(20) {
@@ -815,7 +815,7 @@ pub fn run_one(env: &Env, argv: &[String]) -> i32 {
         if hits.len() > 20 {
             say(&format!("  …ほか {} 件", hits.len() - 20));
         }
-        say("ユーザーに見せて確認すること。対象を絞るなら --dir、問題なければ --allow-secrets を付けて呼び直す");
+        say("ユーザーに見せて判断を仰ぐこと（司令塔が自分で回避しない）");
         return 4;
     }
     let scope = shown;

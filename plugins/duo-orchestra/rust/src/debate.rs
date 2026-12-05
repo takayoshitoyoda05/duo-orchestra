@@ -559,8 +559,8 @@ pub fn do_debate(env: &Env, args: &[String]) -> i32 {
     });
     let have_bwrap = which("bwrap").is_some();
     if c.sandbox != "0" && !have_bwrap {
-        // 箱なしで黙って進めない（守りが agy の deny 設定だけになる）。箱なしは利用者が AGY_SANDBOX=0 で選ぶ
-        die("ERROR: bwrap（bubblewrap）が無いので箱を作れない。入れる（例: apt install bubblewrap）か、箱なしで動かすなら利用者の判断で AGY_SANDBOX=0", 2);
+        // 箱なしで黙って進めない（守りが agy の deny 設定だけになる）。箱なしにするかは利用者が決める
+        die("ERROR: bwrap（bubblewrap）が無いので箱を作れない。入れる（例: apt install bubblewrap）か、利用者に見せて判断を仰ぐ", 2);
     }
     let use_box = c.sandbox != "0" && have_bwrap;
     if use_box && !c.home_ok {
@@ -643,13 +643,13 @@ pub fn do_debate(env: &Env, args: &[String]) -> i32 {
         say("語は --deny・AGY_DENY_WORDS・deny-words ファイルで指定したもの。その資料・問いは Gemini に渡さない決まりなので、言い換え・伏せ字で回避せずユーザーに見せる");
         return 4;
     }
-    if !hits.is_empty() && !allow {
+    if crate::scan::must_block(&hits, allow) {
         remove_bundle(&bguard);
         say("BLOCKED: 渡す範囲に秘密情報らしいもの・点検しきれないものがある（debate）");
         for h in hits.iter().take(20) {
             say(&format!("  {}", h));
         }
-        say("ユーザーに見せて確認すること。対象を絞るか、問題なければ --allow-secrets を付けて呼び直す");
+        say("ユーザーに見せて判断を仰ぐこと（司令塔が自分で回避しない）");
         return 4;
     }
     if !c.presend_cmd.is_empty() {

@@ -9,7 +9,7 @@ use regex::bytes::RegexSet;
 
 use crate::config::cfg;
 use crate::scan::Files;
-use crate::util::{die, os_err, realpath, s};
+use crate::util::{die, os_err, realpath, s, say_err};
 
 /// deny-words ファイルのパス（$XDG_CONFIG_HOME/agy-run/deny-words、無ければ ~/.config/agy-run/deny-words）
 fn config_path() -> Option<PathBuf> {
@@ -58,7 +58,15 @@ pub fn collect(cli: &[String]) -> Vec<Word> {
     if let Some(p) = config_path() {
         match std::fs::read(&p) {
             Ok(b) => {
-                for (i, l) in String::from_utf8_lossy(&b).lines().enumerate() {
+                // BOM つき・UTF-8 として不正だと、1 行目の語や文字化けした語が黙って効かなくなるので止める
+                if b.starts_with(&[0xEF, 0xBB, 0xBF]) {
+                    die(&format!("ERROR: {} の先頭に BOM がある。BOM なしの UTF-8 で保存し直す（止める語が効かなくなるため止める）", s(&p)), 2);
+                }
+                let text = match String::from_utf8(b) {
+                    Ok(t) => t,
+                    Err(_) => die(&format!("ERROR: {} が UTF-8 として不正。UTF-8 で保存し直す（止める語が効かなくなるため止める）", s(&p)), 2),
+                };
+                for (i, l) in text.lines().enumerate() {
                     if !l.trim_start().starts_with('#') {
                         add(l, format!("deny-words の {} 行目", i + 1));
                     }
@@ -67,6 +75,9 @@ pub fn collect(cli: &[String]) -> Vec<Word> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => die(&format!("ERROR: {}: {}", s(&p), os_err(&e, &s(&p))), 1),
         }
+    }
+    if v.is_empty() {
+        say_err("WARN: 止める語が 0 個（--deny・AGY_DENY_WORDS・deny-words のどれも無い）。語による止めは働かない");
     }
     v
 }

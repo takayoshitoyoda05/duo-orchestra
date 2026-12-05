@@ -58,6 +58,30 @@ def strip_config(tree: Path) -> None:
         dirnames[:] = [x for x in dirnames if (d / x).exists()]
 
 
+SCRATCH_MARK = ".devaccel-review-scratch"
+
+
+def check_tree(tree: Path) -> str | None:
+    """消してよい写しか確かめる。だめなら理由を返す（None ならよい）。
+    ホーム・cwd・/・cwd のリポジトリの根、またはそれらの親は消さない。さらに devaccel が作った印のファイルが無ければ消さない。"""
+    try:
+        t = tree.resolve()
+    except OSError as e:
+        return f"{tree} を解決できない（{e}）"
+    protected = {Path("/").resolve(), Path.home().resolve(), Path.cwd().resolve()}
+    for start in (Path.cwd().resolve(),):
+        for cand in (start, *start.parents):
+            if (cand / ".git").exists():
+                protected.add(cand)
+                break
+    for pth in protected:
+        if t == pth or t in pth.parents:
+            return f"DEVACCEL_REVIEW_TREE={t} は {pth} と同じかその親（消さない）"
+    if not (t / SCRATCH_MARK).is_file() or (t / SCRATCH_MARK).is_symlink():
+        return f"DEVACCEL_REVIEW_TREE={t} に印のファイル {SCRATCH_MARK} が無い（devaccel が作った写しだけを消す）"
+    return None
+
+
 def main() -> int:
     # 題は環境変数で受け取る（古い devaccel は引数で渡す。ここではオプションとして解釈せず、ただの文字列として扱う）
     title = (os.environ.get("DEVACCEL_PR_TITLE") or " ".join(sys.argv[1:]))[:300]
@@ -71,6 +95,10 @@ def main() -> int:
     cmd = [run, spec, "read", PROMPT.format(title=title, diff=diff)]
     tree = os.environ.get("DEVACCEL_REVIEW_TREE")
     if tree and Path(tree).is_dir():
+        why = check_tree(Path(tree))
+        if why:
+            print(f"ERROR: {why}", file=sys.stderr)
+            return 2
         # 写しはセッションが書いた中身：読むだけにし、設定として効くもの（ツールの設定・自動で読まれる指示）は消してから見せる。
         # agy-run の作業場所（.agy）も写しの中に作らせない
         strip_config(Path(tree))
