@@ -113,7 +113,7 @@ def _readonly_segment(seg: str) -> bool:
 
 def is_readonly(cmd: str) -> bool:
     """コマンド全体が読むだけの道具だけでできているか（書き込み・置換・実行につながる形があれば False）"""
-    if re.search(r"[>\\(){$<`]", cmd):
+    if re.search(r"[>\\(){$<`#\n\r]", cmd):
         return False
     segs = _segments(cmd)
     return bool(segs) and all(_readonly_segment(x) for x in segs)
