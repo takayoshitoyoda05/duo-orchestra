@@ -442,7 +442,7 @@ def hook_guard_white_form_checks_path_options(t):
                 f"{P} neon read q --dir .", f"{P} neon read 'q'extra --files a.py", f"{P} neon read --files a.py"]:
         assert run(cmd) == "ask", (cmd, run(cmd))
     for opt in ("--dir", "--files", "--attach", "--out", "--redact-map"):
-        for v in ("/home/toyod/.ssh", "/etc", "../x", "sub/../../x", "~/x", ".ssh", "sub/.config/y", ".gemini/z", "link", f"{t.tmp}/.env/..",
+        for v in ("/home/someone/.ssh", "/etc", "../x", "sub/../../x", "~/x", ".ssh", "sub/.config/y", ".gemini/z", "link", f"{t.tmp}/.env/..",
                   "/"):
             assert run(f"{P} neon read q {opt} {v}") == "ask", (opt, v)
     assert run(f"{P} neon read q --files a.py /etc/passwd") == "ask"
