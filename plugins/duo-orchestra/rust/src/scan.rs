@@ -169,6 +169,17 @@ pub fn is_gitdir_pointer(p: &Path) -> bool {
     }
 }
 
+/// --allow-secrets でも飛ばせない所見（点検しきれていない：上限で止まった・外を指すリンク・読めないもの）。
+/// ここに入るファイルは止める語（deny）の点検の対象にも入らないので、利用者の許しで通してはいけない
+pub fn is_hard_hit(h: &str) -> bool {
+    h.contains("を指すリンク") || h.contains("個を超え、点検しきれない") || h.contains("個を超えた（絞る）") || h.contains("リンクの先を点検できない") || h.contains("普通のファイルでないもの")
+}
+
+/// 渡す範囲の所見で止めるか。--allow-secrets は「秘密らしいもの」の所見だけ飛ばせる（点検しきれていない所見は飛ばせない）
+pub fn must_block(hits: &[String], allow_secrets: bool) -> bool {
+    !hits.is_empty() && (!allow_secrets || hits.iter().any(|h| is_hard_hit(h)))
+}
+
 /// 戻り値: (点検するファイル, 隠すディレクトリ, 点検で止める理由)。
 /// 外を指すリンク：箱の中で先が隠れるなら読めないので見ない。先が見える（箱が無い・/etc 等）なら止める
 pub fn walk(d: &Path, boxed: bool, cover: &[PathBuf]) -> (Files, Vec<PathBuf>, Vec<String>) {

@@ -7,7 +7,7 @@ Opus を指揮役に、Sonnet と Gemini（Hydrogen / Neon / Carbon）へ低コ�
 ```
 .claude-plugin/plugin.json
 skills/orchestra/SKILL.md   部下の名簿＋判断の原則（Opus が自動で読む）
-hooks/guard.py              Bash の前に、agy-run の --allow-secrets・Carbon・debate（batch の allow_secrets・carbon も）と、箱・点検・止める語を弱める環境変数（AGY_SANDBOX・AGY_PASS_ENV・XDG_CONFIG_HOME・HOME など。前置き・export・env・unset）をユーザーの確認（ask）にする
+hooks/guard.py              Bash の前に、agy-run の --allow-secrets・Carbon・debate（batch の allow_secrets・carbon も）と、箱・点検・止める語を弱める環境変数（AGY_SANDBOX・AGY_PASS_ENV・XDG_CONFIG_HOME・HOME など。前置き・export・env・unset）をユーザーの確認（ask）にする（1.1.0 から：明示した単純な形（`${CLAUDE_PLUGIN_ROOT}/scripts/agy-run.sh <spec> read|write '<依頼>' [--files/--dir 相対パス]`・`stats`・`quota`・`route`）だけ確認なしで通し、agy・devaccel-・.config/agy-run に触れるそれ以外は ask。読むだけのコマンドは何も出さない）
 commands/ask.md / assign.md  /duo-orchestra:ask・/duo-orchestra:assign（手動指定）
 agents/sonnet-worker.md     Sonnet の部下
 scripts/agy-run.sh          公式 agy の呼び出し口（bin/agy-run を呼ぶ。無ければ ERROR）
@@ -187,6 +187,7 @@ agy-run.sh stats                                     # 実績：回数・トー�
 ## devaccel とつなぐ（任意）
 devaccel を使うプロジェクトでは、`.claude/project.json` に次を書くと Gemini を使える（どちらも既定は無効）。
 - `"pr": {"review": {"cmd": ["<このプラグイン>/scripts/devaccel-review.py"]}}`：ship が PR を出した直後に 1 回だけ、差分を Gemini（hydrogen:medium）に見せる。観点は「既存の要素と同じ場所に足されているか」「境界での誤り」。指摘は作業中のセッションに返り、正しいものだけが直されて出し直される。実測（click に引数を足す課題・各 4 本）では、隠れた不具合がレビューなしで 4/4 に残ったのに対し、レビューありでは 0/4。代わりに 1 機能あたり約 130 秒延びる
+  - 写しの指定（`DEVACCEL_REVIEW_TREE`）は、devaccel が写しの直下に空のファイル `.devaccel-review-scratch` を作ったフォルダだけを消す。印が無い、またはホーム・作業場所・`/`・リポジトリの根（とそれらの親）を指すときは何も消さず ERROR で終わる（devaccel 側で印を作ること）
 - `"parallel": {"external": {"cmd": ["<このプラグイン>/scripts/devaccel-unit.py"], "units": "auto"}}`：ファンアウトの一部の単位を Gemini に書かせる。`auto` は `route impl --parallel N` の割り振りそのまま（節約する側にも 3 割ほどは回し、片側に寄りきらない。Gemini の単位は haiku より遅い：4 件の束で +35%）
 - 環境変数 `DEVACCEL_PR_REVIEW=0` で、そのセッションのレビューを止められる
 
@@ -215,12 +216,12 @@ devaccel を使うプロジェクトでは、`.claude/project.json` に次を書
 - `read` に `--dir <path>` を付けると、worktree を作らずそのディレクトリをそのまま見せる（git に入っていないファイル・資料の束向け）
 - 実行の ID は `日時-モデル-PID`（並列で呼んでもぶつからない）
 - agy の headless の既定はコマンドを実行する（read でも）。`permissions.allow` は許す一覧を足すだけで絞らず、絞れるのは `permissions.deny`（allow より優先。実測 2026-12-04）。そこで read は `deny: ["command(*)"]` でコマンドを使わせない（1.14.11）。write は `--settings` で worktree への書き込みと `AGY_WRITE_COMMANDS` を許し、守りは箱（bwrap）が担う
-- 渡す前の点検：実際に見せる中身（作った worktree、または `--dir` のディレクトリ）に `.env`・鍵ファイル・トークンらしい文字列・認証情報入りの URL があれば止める（終了コード 4、`BLOCKED:`）。ユーザーが認めたら `--allow-secrets`
+- 渡す前の点検：実際に見せる中身（作った worktree、または `--dir` のディレクトリ）に `.env`・鍵ファイル・トークンらしい文字列・認証情報入りの URL があれば止める（終了コード 4、`BLOCKED:`）。ユーザーが認めたら `--allow-secrets`。点検しきれないもの（上限の 2 万個で止まった・外を指すリンク・普通のファイルでないもの）は `--allow-secrets` でも通らない（止める語の点検の外に落ちるため。1.17.0）。BLOCKED・ERROR の文は外し方（`--allow-secrets`・`AGY_SANDBOX=0`）を案内せず「ユーザーに見せて判断を仰ぐ」だけにする
   - 当たりは `<パス>:<行>: <種類>らしい文字列`（ファイルの中の行番号つき。値は出さない。大きいファイルの後ろの方は行を付けない）。debate の資料の例文（`user:pass@localhost` の形）を誤検出したときも、どの行か分かる
   - 取りこぼしは止める側に倒す：ファイルが 2 万個を超える・ホームを丸ごと渡す・（bwrap 無しで）外を指すリンクや点検しないディレクトリがある、のどれでも止める。大きいファイルは先頭と末尾 1MB を調べる
   - `node_modules`・`.venv`・`.git` などは点検せず、箱の中で隠す
   - 外を指すリンク：先が箱の中で隠れる場所なら見ない。先が見える（bwrap 無し・/etc 等）なら止める。FIFO・装置などの普通でないファイルも止める
-- 送る前に指定した語で止める（Rust 版だけ）：`--deny <語>`（何度でも）・`AGY_DENY_WORDS`（カンマか改行区切り）・`$XDG_CONFIG_HOME/agy-run/deny-words`（無ければ `~/.config/agy-run/deny-words`。1 行 1 語、`#` で始まる行と空行は無視）を合わせて使う。実際に見せる中身のファイルの中身とパス、依頼文を、大文字小文字を区別せず部分一致で調べ、あれば送らずに `BLOCKED: 止める語が入っている`（終了コード 4。worktree は片づける）。`--allow-secrets` では飛ばせない。語そのものは出力に書かず、`<パス>: <出どころ>` だけ出す（出どころは `deny-words の 3 行目`〔空行・コメント行も数えた実際の行番号〕・`--deny の 2 つ目`・`AGY_DENY_WORDS の 1 つ目`。重複した語は最初の出どころ）。debate でも効く。batch は `"deny": ["語", ...]`
+- 送る前に指定した語で止める（Rust 版だけ）：`--deny <語>`（何度でも）・`AGY_DENY_WORDS`（カンマか改行区切り）・`$XDG_CONFIG_HOME/agy-run/deny-words`（無ければ `~/.config/agy-run/deny-words`。1 行 1 語、`#` で始まる行と空行は無視）を合わせて使う。実際に見せる中身のファイルの中身とパス、依頼文を、大文字小文字を区別せず部分一致で調べ、あれば送らずに `BLOCKED: 止める語が入っている`（終了コード 4。worktree は片づける）。`--allow-secrets` では飛ばせない。語そのものは出力に書かず、`<パス>: <出どころ>` だけ出す（出どころは `deny-words の 3 行目`〔空行・コメント行も数えた実際の行番号〕・`--deny の 2 つ目`・`AGY_DENY_WORDS の 1 つ目`。重複した語は最初の出どころ）。debate でも効く。batch は `"deny": ["語", ...]`。止める語が 0 個のときは毎回 stderr に WARN を出す（1.17.0）。deny-words ファイルが UTF-8 として不正、または先頭に BOM があると ERROR（終了コード 2）で止める（語が黙って効かなくなるのを防ぐ）
 - オプションの順：`<mode>` の後なら、`--dir` `--out` `--continue` `--auto` など（値が 1 つのもの・値なしのもの）は依頼文の前に置いてもよい（`--` で始まらない最初の語が依頼文）。`--files` は可変長なので依頼文の後。前に置けるのは次が `--` オプションのときだけ。引数の誤りは ERROR の次の行に正しい順の例を出す
 - 時間切れのときは答えの末尾と画面に「大きな依頼は分けて頼む: `--continue <id>` で…」の案内を出す。read で渡すファイルが `AGY_WARN_FILES`（既定 80）個を超えたら送る前に stderr に WARN（止めない）
 - 答えの中のファイルは相対パス:行（`src/a.py:120`）で返す。`file://` の長いリンクは書き換える
@@ -243,7 +244,7 @@ devaccel を使うプロジェクトでは、`.claude/project.json` に次を書
 | 変数 | 既定 | 内容 |
 |---|---|---|
 | `AGY_BIN` | `agy` | agy の場所 |
-| `AGY_WRITE_COMMANDS` | `ls cat grep find python3 pytest uv`（bwrap 無しではコマンドを使わせない。空なら箱の中でも禁止） | write 時に許可するコマンド（git は入れない） |
+| `AGY_WRITE_COMMANDS` | `ls cat grep find`（python3・pytest・uv は外した。要るなら足す。agy の箱はネットを切れない＝agy 自身が箱の中から Gemini と通信するため。テストの箱（fix.rs）は切っている。なので任意のコードを動かせるコマンドは既定で許さない）（bwrap 無しではコマンドを使わせない。空なら箱の中でも禁止） | write 時に許可するコマンド（git は入れない） |
 | `AGY_SANDBOX` | `auto` | `auto`: bwrap があれば使う / `1`: 必須 / `0`: 使わない |
 | `AGY_TIMEOUT` | Hydrogen 900 / Neon 1800 / Carbon 3600 | 時間切れ（秒）。0 で無効 |
 | `AGY_STALL_SECS` | `600` | agy の出力がこの秒数続けて増えなければ打ち切る（status `stalled`。途中までの答え・write の変更のコミットは時間切れと同じ。0 で無効・Rust 版だけ）。実行ごとの最長の黙り秒は meta の `max_silence` に残る |

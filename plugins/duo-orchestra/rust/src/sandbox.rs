@@ -6,10 +6,14 @@ use std::path::{Path, PathBuf};
 use crate::config::{cfg, HOME_RO_DEFAULT};
 use crate::util::{realpath, under};
 
-fn ro_dirs() -> Vec<PathBuf> {
+/// agy の認証の置き場。agy の箱にだけ戻す（テスト用の箱には戻さない）
+const AGY_AUTH_DIRS: [&str; 2] = [".config/antigravity", ".gemini/config"];
+
+fn ro_dirs(for_agy: bool) -> Vec<PathBuf> {
     let c = cfg();
     HOME_RO_DEFAULT
         .iter()
+        .filter(|x| for_agy || !AGY_AUTH_DIRS.contains(x))
         .map(|x| x.to_string())
         .chain(c.sandbox_ro_extra.iter().cloned())
         .map(|p| if Path::new(&p).is_absolute() { PathBuf::from(p) } else { c.home.join(p) })
@@ -59,7 +63,7 @@ pub fn passed_env(for_agy: bool) -> Vec<(String, OsString)> {
 /// 箱の中でその場所が隠れて読めないか（build_box と同じ並び：隠す場所の中でも戻した場所は見える）
 pub fn box_hidden(t: &Path, cover: &[PathBuf]) -> bool {
     let home = &cfg().home;
-    let mut back = ro_dirs();
+    let mut back = ro_dirs(true);
     back.push(home.join(".gemini").join("antigravity-cli")); // build_box が agy の状態の写しを同じ場所に bind する
     if back.iter().any(|b| b.exists() && under(t, &realpath(b))) {
         return false;
@@ -73,7 +77,8 @@ pub fn box_hidden(t: &Path, cover: &[PathBuf]) -> bool {
 
 /// システムの場所（/usr /etc など）は読み取り専用で見せ、人のデータがある場所は空にして要るものだけ戻す。
 /// 書けるのは worktree（write のみ）と agy の状態の使い捨ての写しだけ。ネットは agy に要るので残す
-/// （残る穴：抽象名前空間の UNIX ソケットは --unshare-net でないと塞げない）
+/// （残る穴：抽象名前空間の UNIX ソケットは --unshare-net でないと塞げない。agy 自身が箱の中から Gemini と通信するので
+/// agy の箱には付けられない。テストの箱（fix.rs）は --unshare-net を付けている。認証の置き場はテストの箱には戻さない）
 pub fn build_box(
     mode: &str,
     dir: &Path,
@@ -96,7 +101,6 @@ pub fn build_box(
     ]);
     // 環境変数は bwrap を起こす側（box_env）で空にして要るものだけ渡す。--clearenv は箱の中の子にしか効かず、
     // 箱の PID 1（bwrap 自身）の /proc/1/environ から呼び出し元の全部が読めた。--setenv は ps に値が出る
-    let _ = for_agy;
     // 人のデータがある場所を空に：全員のホーム・Windows のドライブ（/mnt/c 等）・外付け・/srv、と cover（リポジトリ本体など）
     let mut tops: Vec<PathBuf> = ["/home", "/mnt", "/media", "/srv"].iter().map(PathBuf::from).collect();
     tops.push(home.clone());
@@ -108,7 +112,7 @@ pub fn build_box(
         }
     }
     // 道具の置き場だけ読み取り専用で戻す
-    for src in ro_dirs() {
+    for src in ro_dirs(for_agy) {
         if src.exists() {
             b.push("--ro-bind".into());
             b.push(src.as_os_str().to_os_string());

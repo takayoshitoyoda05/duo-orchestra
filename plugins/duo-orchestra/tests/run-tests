@@ -99,6 +99,9 @@ class T:
             "PYTHONDONTWRITEBYTECODE": "1", "AGY_TEST_UNBOXED": "1", "AGY_QUOTA": "0",
             "AGY_ROUTE_MIX": "0",  # 緩やかな振り分けは専用のケースだけで見る（他のケースは 1 位が決まった形で確かめる)
             "AGY_ADVISOR": "0"})   # 助言役は専用のケースだけで見る
+        # 一時ファイルは本物の /tmp でなくこのケースの中に（他人のファイルに触れない・消し忘れを残さない）
+        (self.tmp / "tmp").mkdir()
+        self.env["TMPDIR"] = str(self.tmp / "tmp")
         self.init_repo()
 
     # ---- 準備
@@ -280,7 +283,12 @@ def case(box=False, only_box=False, rust_only=False):
     return deco
 
 
-DEFAULT_ALLOWED = ["ls", "cat", "grep", "find", "python3", "pytest", "uv"]
+def no_deny_warn(text):
+    """止める語が 0 個の WARN（毎回出る）を除く"""
+    return "\n".join(l for l in text.splitlines() if "止める語が 0 個" not in l)
+
+
+DEFAULT_ALLOWED = ["ls", "cat", "grep", "find"]
 
 
 def allowed_cmds(rec):
@@ -305,7 +313,9 @@ def wrapper_refuses_without_the_rust_binary(t):
 
 @case()
 def hook_guard_asks_for_manual_only_operations(t):
-    """hooks/guard.py: --allow-secrets・Carbon・debate・batch の allow_secrets/carbon は ask、他は何も出さない"""
+    """hooks/guard.py: --allow-secrets・Carbon・debate・batch の allow_secrets/carbon は ask。1.17.0 から、白い形
+（${CLAUDE_PLUGIN_ROOT}/scripts/agy-run.sh か自分の scripts の絶対パスの単純な呼び出し）だけ allow、agy に触れるそれ以外は ask
+（前は検査に引っかからなければ無言だった：裸の agy-run.sh・環境変数の前置き・パイプ・batch の確認済みファイルなどが ask になる）。無関係は無言"""
     g = HERE.parent / "hooks" / "guard.py"
     def run(cmd):
         r = subprocess.run([sys.executable, "-I", str(g)], input=json.dumps({"tool_name": "Bash", "cwd": str(t.tmp), "tool_input": {"command": cmd}}),
@@ -318,15 +328,16 @@ def hook_guard_asks_for_manual_only_operations(t):
     esc.write_text('[{"spec": "\\u0063arbon", "mode": "read", "task": "x"}]')
     ok = t.tmp / "ok.json"
     ok.write_text(json.dumps([{"spec": "neon", "mode": "read", "task": "x"}]))
-    for cmd, want in [("ls", None), ("agy-run.sh neon:high read q --files a", None), ("agy-run.sh neon read q --allow-secrets", "ask"),
+    bad = []
+    for cmd, want in [("ls", None), ("agy-run.sh neon:high read q --files a", "ask"), ("agy-run.sh neon read q --allow-secrets", "ask"),
                       ("x/agy-run.sh carbon:high read q", "ask"), ("agy-run.sh carbon read q", "ask"), ("agy-run.sh debate q", "ask"),
-                      (f"agy-run.sh batch {bj}", "ask"), (f"agy-run.sh batch {ok}", None), ("echo carbon debate", None),
-                      ("agy-run.sh route review", None), ("${CLAUDE_PLUGIN_ROOT}/scripts/agy-run.sh neon read q", None),
+                      (f"agy-run.sh batch {bj}", "ask"), (f"agy-run.sh batch {ok}", "ask"), ("echo carbon debate", None),
+                      ("agy-run.sh route review", "ask"), ("${CLAUDE_PLUGIN_ROOT}/scripts/agy-run.sh neon read q", "allow"),
                       ("A=carb; agy-run.sh ${A}on read q", "ask"), ("X=--allow-secrets; agy-run.sh neon read q $X", "ask"),
                       ('agy-run.sh neon read "$(cat t)"', "ask"), ('bash -c "agy-run.sh neon read q"', "ask"),
                       (f"agy-run.sh batch {t.tmp / 'none.json'}", "ask"), ("agy-run.sh batch", "ask"),
                       ('agy-run.sh car"bon" read q', "ask"), ("agy-run.sh car\\bon read q", "ask"), ("agy-run.sh c*on read q", "ask"),
-                      (f"agy-run.sh batch {esc}", "ask"), (f"cd x && agy-run.sh batch ok.json", "ask"), (f"agy-run.sh batch {ok}", None),
+                      (f"agy-run.sh batch {esc}", "ask"), (f"cd x && agy-run.sh batch ok.json", "ask"), (f"agy-run.sh batch {ok}", "ask"),
                       ("AGY_SANDBOX=0 agy-run.sh neon read q", "ask"), ("XDG_CONFIG_HOME=/x agy-run.sh neon read q", "ask"),
                       ("PATH=/tmp/fakebin:/usr/bin agy-run.sh neon read q", "ask"), ("LD_PRELOAD=/x.so agy-run.sh neon read q", "ask"),
                       ("export PATH=/x; agy-run.sh neon read q", "ask"), ("PATH+=:/x agy-run.sh neon read q", "ask"),
@@ -335,20 +346,109 @@ def hook_guard_asks_for_manual_only_operations(t):
                       ("command export PATH=/x; agy-run.sh neon read q", "ask"), ("if true; then export TMPDIR=/a; fi; agy-run.sh neon read q", "ask"),
                       ("declare -n r=AGY_SANDBOX; r=0; agy-run.sh neon read q", "ask"), ("builtin declare -x GIT_DIR=/y; agy-run.sh neon read q", "ask"),
                       ("for PATH in /x; do agy-run.sh neon read q; done", "ask"), ("agy-run.sh neon read q; echo $HOME", "ask"),
-                      ('agy-run.sh neon read "how does export PATH work"', None),
+                      ('agy-run.sh neon read "how does export PATH work"', "ask"),
                       ("GIT_CONFIG_GLOBAL=/x agy-run.sh neon read q", "ask"), ("TMPDIR=/x agy-run.sh neon read q", "ask"),
                       ("export AGY_PASS_ENV=K; agy-run.sh neon read q", "ask"), ("env -u HOME agy-run.sh neon read q", "ask"),
                       ("AGY_TEST_UNBOXED=1 agy-run.sh neon write q --test t", "ask"), ("AGY_IMPL=python agy-run.sh neon read q", "ask"),
-                      ('AGY_SAND"BOX"=0 agy-run.sh neon read q', "ask"), ("AGY_QUOTA=0 agy-run.sh neon read q", None),
-                      ("AGY_TIMEOUT=900 agy-run.sh neon read q", None), ("agy-run.sh neon read 'MY_HOME=x'", None),
-                      ("AGY_SANDBOX=0 ls", None),
-                      ("agy-run.sh neon read q --files a/{c,d}", "ask"), ("agy-run.sh neon read q --files 'src/*.rs'", None),
+                      ('AGY_SAND"BOX"=0 agy-run.sh neon read q', "ask"), ("AGY_QUOTA=0 agy-run.sh neon read q", "ask"),
+                      ("AGY_TIMEOUT=900 agy-run.sh neon read q", "ask"), ("agy-run.sh neon read 'MY_HOME=x'", "ask"),
+                      ("AGY_SANDBOX=0 ls", "ask"),
+                      ("agy-run.sh neon read q --files a/{c,d}", "ask"), ("agy-run.sh neon read q --files 'src/*.rs'", "ask"),
                       ("agy-run.sh neon read q --files src/*.rs", "ask"), (f"agy-run.sh batch {ok}; agy-run.sh batch {bj}", "ask"),
-                      ("agy-run.sh neon read q 2>&1 | tail -3", None),
-                      ('agy-run.sh advise "q"', None), ('agy-run.sh advise "q" --force', "ask"),
+                      ("agy-run.sh neon read q 2>&1 | tail -3", "ask"),
+                      ('agy-run.sh advise "q"', "ask"), ('agy-run.sh advise "q" --force', "ask"),
                       ('AGY_ADVISOR_PER_TASK=9 agy-run.sh advise "q"', "ask"), ('AGY_ADVISOR=carbon agy-run.sh neon write q', "ask"),
-                      ('AGY_ADVISOR=0 agy-run.sh neon write q', None), ('XDG_STATE_HOME=/x agy-run.sh advise "q"', "ask")]:
-        assert run(cmd) == want, (cmd, run(cmd))
+                      ('AGY_ADVISOR=0 agy-run.sh neon write q', "ask"), ('XDG_STATE_HOME=/x agy-run.sh advise "q"', "ask")]:
+        got = run(cmd)
+        if got != want:
+            bad.append((cmd, want, got))
+    assert not bad, bad
+    G = str(g.parent.parent / "scripts" / "agy-run.sh")
+    P = "${CLAUDE_PLUGIN_ROOT}/scripts/agy-run.sh"
+    # 白い形は allow
+    for cmd in [f"{P} neon read 'how does it work' --files a.py", f'{P} neon:high write "fix the bug" --dir src',
+                f"{P} route review", f"{P} neon read q", f'"{P}" neon read q', f"{G} neon read q", f"{G} neon read 'a b'"]:
+        assert run(cmd) == ("ask" if cmd.startswith('"') else "allow"), (cmd, run(cmd))
+    # 白い形でないもの（book1 H2 a〜e の例を含む）は ask
+    for cmd in [f"{P} neon read q; ls", f"{P} neon read q && ls", f"{P} neon read q | tail", f"{P} neon read $(cat x)", f"{P} neon read `x`",
+                f'{P} neon read "$HOME"', f"{P} neon read ${{x}}", f"{P} neon read q > out", f"FOO=1 {P} neon read q", f"{P} neon read *.py",
+                f"{P} neon read q --force", f"{P} budget", f"{P} batch {ok}", f"{P} debate q", f"{P} carbon read q", f"{P} neon read q AGY_X=1",
+                f"{P} neon read q --allow-secrets",
+                # a〜e
+                "agy-\\run.sh neon read q", 'agy-"run".sh neon read q', "agy-ru?.sh neon read q",
+                f"{P} neon read car\\\nbon", f"{P} neon read --allow-se\\\ncrets", f"{P} deb\\\nate q",
+                f'{P} neon read "d${{HOME:4:1}}bate"', f'{P} neon read "carb${{HOME:2:1}}n"',
+                f"printf 'x%s' y | sh # {P}", f"bash -lc '{P} neon read q'", f"echo {P} | base64 -d | bash",
+                "AGY_DEVACCEL_SPEC=carbon:high ${CLAUDE_PLUGIN_ROOT}/scripts/devaccel-unit.py q",
+                "AGY_SANDBOX=0 AGY_TEST_UNBOXED=1 /x/scripts/devaccel-unit.py q", "/x/scripts/devaccel-review.py",
+                ": > ~/.config/agy-run/deny-words", "cat x > ~/.config/agy-run/deny-words",
+                "sed -i s/a/b/ scripts/agy-run.sh", "bash scripts/agy-run.sh neon read q", "cat scripts/agy-run.sh | sh",
+                "grep -n foo scripts/agy-run.sh > x", "cat $(echo scripts/agy-run.sh)", "find . -name agy-run.sh -delete",
+                "sed -n 1p scripts/agy-run.sh; sed -i s/a/b/ x /usr/bin/agy-run",
+                # 読むだけでも、手動限定の語・弱める変数の代入があれば聞く
+                "grep -n carbon scripts/agy-run.sh", "grep -n debate scripts/agy-run.sh", "cat scripts/agy-run.sh --allow-secrets",
+                "grep AGY_SANDBOX=0 scripts/agy-run.sh",
+                # 読み違い・sed・git の許可リスト
+                "cat scripts/agy-run.sh (ls)", "cat {scripts/agy-run.sh,x}", "cat $HOME/scripts/agy-run.sh", "cat < scripts/agy-run.sh",
+                "cat scripts/agy-run.sh \\\n| sh", "sed -n -e 1p scripts/agy-run.sh", "sed -n 'e' scripts/agy-run.sh", "sed -n 1w/tmp/x scripts/agy-run.sh",
+                "sed -n '/a/p' scripts/agy-run.sh", "sed -ne 1p scripts/agy-run.sh", "sed -n 1p -s scripts/agy-run.sh", "sed 1p scripts/agy-run.sh",
+                "sed -n 1p -f x scripts/agy-run.sh", "git grep -n x scripts/agy-run.sh", "git log -Op scripts/agy-run.sh",
+                "git diff --output=x scripts/agy-run.sh", "git log --ext-diff scripts/agy-run.sh", "git show --textconv scripts/agy-run.sh",
+                "git log -c scripts/agy-run.sh"]:
+        assert run(cmd) == "ask", (cmd, run(cmd))
+    # 読むだけの道具だけのコマンドは、パスに agy-run があっても無言
+    for cmd in ["cd /home/u/taka-plugins/plugins/duo-orchestra/rust/src; sed -n 1,5p run.rs", "grep -n foo scripts/agy-run.sh",
+                "cat hooks/guard.py | head", "cat ~/.config/agy-run/deny-words", "ls ${CLAUDE_PLUGIN_ROOT}/scripts",
+                "git -C /x diff main..y -- plugins/gemini", "git log --oneline -n5 -- scripts/agy-run.sh | head -3", "git diff --stat -U3 main..HEAD -- hooks/guard.py", "sed -n 1,5p scripts/agy-run.sh", "find . -name 'agy-run*' | wc -l",
+                "diff scripts/agy-run.sh /tmp/agy-run.sh && sha256sum bin/agy-run", "rg -n AGY_SANDBOX rust/src"]:
+        assert run(cmd) is None, (cmd, run(cmd))
+    # 無関係なコマンドは無言
+    for cmd in ["ls -la", "git status", "echo hello | tail", "python3 -c 'print(1)'", "printf 'x%s' y | sh"]:
+        assert run(cmd) is None, (cmd, run(cmd))
+
+
+@case()
+def hook_guard_white_form_checks_path_options(t):
+    """白い形でも、--dir・--files・--attach・--out・--redact-map の値が cwd の外・隠し名・.. ・~ なら ask"""
+    g = HERE.parent / "hooks" / "guard.py"
+    P = "${CLAUDE_PLUGIN_ROOT}/scripts/agy-run.sh"
+    (t.tmp / "sub").mkdir()
+    os.symlink("/etc", t.tmp / "link")
+    def run(cmd, cwd=str(t.tmp)):
+        inp = {"tool_name": "Bash", "tool_input": {"command": cmd}}
+        if cwd is not None:
+            inp["cwd"] = cwd
+        r = subprocess.run([sys.executable, "-I", str(g)], input=json.dumps(inp), capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0, r.stderr
+        return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] if r.stdout.strip() else None
+    for cmd in [f"{P} neon read q --dir sub", f"{P} neon:high write 'a b; $x `y`' --files a.py sub/b.py", f"{P} hydrogen:low read q",
+                f"{P} neon write q --auto", f"{P} neon read q --files a.py --auto", f"{P} stats", f"{P} quota", f"{P} route review",
+                f"{P} route impl --files a.py sub/b.py"]:
+        assert run(cmd) == "allow", (cmd, run(cmd))
+    # 明示した形以外は ask
+    for cmd in [f"{P} neon write q --test 'pytest'", f"{P} neon write q --fix-rounds 2", f"{P} neon read q --out /tmp/x",
+                f"{P} neon read q --out x.md", f"{P} neon read q --attach a.txt", f"{P} neon read q --redact-map m.tsv",
+                f"{P} neon read q --continue abc", f"{P} neon read q --from abc", f"{P} neon read q --deny w", f"{P} neon read q --bogus",
+                f"{P} neon read q --dir ../x", f"{P} neon read q --dir /abs", f"{P} neon read q --dir {t.tmp}/sub", f"{P} neon read q --dir=sub",
+                f"{P} neon read q --dir a b", f"{P} neon read q --dir sub --files a.py", f"{P} neon read q extra",
+                f"{P} carbon read q", f"{P} codex read q", f"{P} neon:max read q", f"{P} hydrogen write q --auto", f"{P} neon read",
+                f"{P} neon sideways q", f"{P} advise q", f"{P} review q", f"{P} verify x", f"{P} handoff x", f"{P} clean",
+                f"{P} stats extra", f"{P} quota -x", f"{P} route", f"{P} route review --out x", f"{P} route review --dir sub",
+                # Rust の引数解析（--dir は次の 1 語を必ず値に取る・--files は次の -- まで）とのずれを使う形
+                f"{P} neon read q --dir --out /tmp/x", f"{P} neon read q --dir --out", f"{P} neon read q --dir -x",
+                f"{P} neon read q --files --out /tmp/x", f"{P} neon read q --files", f"{P} neon read q --files -x",
+                f"{P} neon read q --files a.py --out /tmp/x", f"{P} neon read q --files=a.py", f"{P} neon read q --dir=/etc",
+                f"{P} neon read q --dir sub --out /tmp/x", f"{P} neon read q --dir --test",
+                f"{P} neon read q --dir .", f"{P} neon read 'q'extra --files a.py", f"{P} neon read --files a.py"]:
+        assert run(cmd) == "ask", (cmd, run(cmd))
+    for opt in ("--dir", "--files", "--attach", "--out", "--redact-map"):
+        for v in ("/home/someone/.ssh", "/etc", "../x", "sub/../../x", "~/x", ".ssh", "sub/.config/y", ".gemini/z", "link", f"{t.tmp}/.env/..",
+                  "/"):
+            assert run(f"{P} neon read q {opt} {v}") == "ask", (opt, v)
+    assert run(f"{P} neon read q --files a.py /etc/passwd") == "ask"
+    assert run(f"{P} neon read q --dir=/etc") == "ask"
+    assert run(f"{P} neon read q --dir sub", cwd=None) == "ask"
+    assert run(f"{P} neon read q", cwd=None) == "ask"   # cwd が入力に無ければ聞く
 
 
 @case()
@@ -1352,7 +1452,8 @@ def scan_secret_names_blocked(t):
     t.has(r.out, "BLOCKED: 渡す範囲に秘密情報らしいもの・点検しきれないものがある（")
     for n in BLOCK_NAMES[:19]:
         t.has(r.out, f"  {n}: 名前が秘密情報のファイル")
-    t.has(r.out, "ユーザーに見せて確認すること。対象を絞るなら --dir、問題なければ --allow-secrets を付けて呼び直す")
+    t.has(r.out, "ユーザーに見せて判断を仰ぐこと（司令塔が自分で回避しない）")
+    t.hasnt(r.out, "--allow-secrets を付けて呼び直す")
     t.eq(os.listdir(t.base / "wt"), [])
     t.eq(os.listdir(t.base / "runs"), [])      # agy は呼ばれない
     t.eq(len(t.csv_rows()), 0)
@@ -1638,6 +1739,9 @@ def scan_allow_secrets_passes_everything_blocked(t):
     os.mkfifo(d / "pipe")
     t.put({".env": "K=v\n", "aws.txt": "AKI""AIOSFODNN7EXAMPLE\n"}, d)
     t.blocked(t.run("neon", "read", "q", "--dir", d, timeout=30), ".env", "aws.txt", "pipe")
+    # 普通のファイルでないもの（点検しきれないもの）は --allow-secrets でも通らない（1.17.0）
+    t.blocked(t.run("neon", "read", "q", "--dir", d, "--allow-secrets", timeout=30), "pipe")
+    (d / "pipe").unlink()
     t.rc(t.run("neon", "read", "q", "--dir", d, "--allow-secrets", timeout=30), 0)
 
 
@@ -3543,6 +3647,9 @@ def fix_short_answer_without_summary_does_not_panic(t):
 
 @case(only_box=True, rust_only=True)
 def fix_home_slash_or_empty_falls_back_to_passwd_home(t):
+    # HOME が / ・空だと passwd の本物のホームに落ちる＝本物のホームに書きうるので、明示したときだけ動かす
+    if not os.environ.get("AGY_TEST_REAL_HOME"):
+        raise Skip("本物のホームに触れうる（AGY_TEST_REAL_HOME=1 で動かす）")
     for h in ("/", ""):
         r = t.run("neon", "read", "q", env={"HOME": h})
         t.rc(r, 0)
@@ -3556,9 +3663,10 @@ def fix_home_unresolved_stops_box_runs(t):
         r = t.run(*args, env=e)
         t.rc(r, 2)
         t.has(r.out, "ERROR: ホームディレクトリが決まらない")
-    # 箱を使わないなら動く
-    r = t.run("neon", "read", "q", env={**e, "AGY_SANDBOX": "0"})
-    t.rc(r, 0)
+    # 箱を使わないなら動く（fake-agy が ~ を引いて本物のホームに書くので、明示したときだけ）
+    if os.environ.get("AGY_TEST_REAL_HOME"):
+        r = t.run("neon", "read", "q", env={**e, "AGY_SANDBOX": "0"})
+        t.rc(r, 0)
 
 
 @case(rust_only=True)
@@ -4759,7 +4867,7 @@ def continue_usage_inconsistent_previous_falls_back_to_cumulative(t):
     mp.write_text(json.dumps(m))
     r2 = t.run("neon", "read", "q2", "--continue", rid1, env=env)
     t.rc(r2, 0)
-    t.hasnt(r2.out + r2.err, "WARN")
+    t.hasnt(no_deny_warn(r2.out + r2.err), "WARN")
     t.has(r2.lines[0], "tokens in 2000 / out 200 / think 50 / cache 30")
     # 前の値が無い（旧い meta・数が入らなかった実行）→ 累積のまま
     rid3 = t.rid(t.run("neon", "read", "q3", "--continue", rid1, env=env))
@@ -4769,7 +4877,7 @@ def continue_usage_inconsistent_previous_falls_back_to_cumulative(t):
     t.runfile(rid3, "meta.json").write_text(json.dumps(m))
     r4 = t.run("neon", "read", "q4", "--continue", rid3, env=env)
     t.rc(r4, 0)
-    t.hasnt(r4.out + r4.err, "WARN")
+    t.hasnt(no_deny_warn(r4.out + r4.err), "WARN")
     t.has(r4.lines[0], "tokens in 4000 / out 800 / think")
 
 
@@ -6063,6 +6171,135 @@ def main():
     if n["fail"]:
         print("失敗: " + ", ".join(r[0] for r in res if r[1] == "fail"))
     return 1 if n["fail"] else 0
+
+
+# ============================================================================
+# 1.17.0 の点検対応
+# ============================================================================
+@case()
+def audit_allow_secrets_does_not_pass_file_count_limit(t):
+    d = t.mkdir("many2")
+    for i in range(20001):
+        (d / f"f{i}.txt").write_bytes(b"")
+    r = t.run("neon", "read", "q", "--dir", d, "--allow-secrets", timeout=120)
+    t.blocked(r, "ファイルが 20000 個を超え、点検しきれない")
+    t.hasnt(r.out, "--allow-secrets を付けて呼び直す")
+
+
+@case(box=True)
+def audit_allow_secrets_does_not_pass_visible_outside_link(t):
+    d = t.mkdir("linky")
+    t.put({"a.txt": "x\n"}, d)
+    os.symlink("/etc/hostname", d / "out.txt")
+    t.blocked(t.run("neon", "read", "q", "--dir", d, timeout=30), "out.txt")
+    r = t.run("neon", "read", "q", "--dir", d, "--allow-secrets", timeout=30)
+    t.blocked(r, "out.txt", "を指すリンク")
+    t.hasnt(r.out, "--allow-secrets を付けて呼び直す")
+
+
+@case()
+def audit_blocked_messages_do_not_suggest_bypass(t):
+    t.add({".env": "K=v\n"}, "env")
+    r = t.run("neon", "read", "q")
+    t.rc(r, 4)
+    t.hasnt(r.out, "--allow-secrets を付けて")
+    t.has(r.out, "ユーザーに見せて判断を仰ぐ")
+    r = t.run("neon", "read", "AKI""AIOSFODNN7EXAMPLE")
+    t.rc(r, 4)
+    t.hasnt(r.out, "--allow-secrets を付けて")
+    r = t.run("neon", "read", "q", env={"PATH": t.nobwrap_path(), "AGY_SANDBOX": "1"})
+    t.rc(r, 2)
+    t.hasnt(r.out + r.err, "AGY_SANDBOX=0")
+
+
+@case(rust_only=True)
+def audit_zero_deny_words_warns_every_time(t):
+    for _ in range(2):
+        r = t.run("neon", "read", "q")
+        t.rc(r, 0)
+        t.has(r.err, "WARN: 止める語が 0 個")
+    r = t.run("neon", "read", "q", "--deny", "zzzword")
+    t.rc(r, 0)
+    t.hasnt(r.err, "止める語が 0 個")
+
+
+@case(rust_only=True)
+def audit_deny_words_file_bom_or_bad_utf8_is_error(t):
+    xdg = t.mkdir("xdg-bad")
+    (xdg / "agy-run").mkdir()
+    f = xdg / "agy-run" / "deny-words"
+    f.write_bytes(b"\xef\xbb\xbfkestrel\n")
+    r = t.run("neon", "read", "q", env={"XDG_CONFIG_HOME": xdg})
+    t.rc(r, 2)
+    t.has(r.out + r.err, "BOM")
+    f.write_bytes(b"kestrel\n\xff\xfe\xfa\n")
+    r = t.run("neon", "read", "q", env={"XDG_CONFIG_HOME": xdg})
+    t.rc(r, 2)
+    t.has(r.out + r.err, "UTF-8 として不正")
+    f.write_bytes("kestrel\n社外秘\n".encode())
+    t.rc(t.run("neon", "read", "q", env={"XDG_CONFIG_HOME": xdg}), 0)
+
+
+@case(only_box=True, rust_only=True)
+def audit_write_default_commands_exclude_interpreters(t):
+    rec = t.record(t.rid(t.run("neon", "write", "do it")))
+    cmds = allowed_cmds(rec)
+    for bad in ("python3", "pytest", "uv"):
+        t.eq(bad in cmds, False, f"{bad} は既定で許さない")
+    rec = t.record(t.rid(t.run("neon", "write", "q", env={"AGY_WRITE_COMMANDS": "ls python3"})))
+    t.eq(allowed_cmds(rec), ["ls", "python3"])
+
+
+@case(only_box=True, rust_only=True)
+def audit_test_box_does_not_restore_agy_auth(t):
+    t.put({".config/antigravity/tok": "secret\n", ".gemini/config/x": "secret\n", ".local/bin/marker": "m\n"}, t.home)
+    cmd = ('[ -e "$HOME/.local/bin/marker" ] && [ ! -e "$HOME/.config/antigravity/tok" ] '
+           '&& [ ! -e "$HOME/.gemini/config/x" ] || { echo AUTH-VISIBLE; exit 3; }')
+    r = t.run("neon", "write", "q", "--test", cmd, "--fix-rounds", "0",
+              env={"AGY_FAKE_WRITE": GOOD, "AGY_TEST_UNBOXED": None, "AGY_TEST_BASELINE": "0"})
+    t.eq(test_summary(r), ["テスト: 通った（手直し 0 回）"], repr(r))
+
+
+def _review_script(t, tree, extra=None):
+    e = dict(t.env)
+    e.update({"DEVACCEL_REVIEW_TREE": str(tree), "DEVACCEL_PR_TITLE": "t", "AGY_RUN": " ".join(AGY_RUN)})
+    e.update(extra or {})
+    return subprocess.run([sys.executable, "-I", str(PLUGIN / "scripts" / "devaccel-review.py")], input="diff\n", env=e,
+                          cwd=t.repo, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+
+
+@case()
+def audit_devaccel_review_refuses_unmarked_tree(t):
+    tree = t.mkdir("copy")
+    t.put({"a.py": "x\n", ".env": "K=v\n"}, tree)
+    r = _review_script(t, tree)
+    t.eq(r.returncode, 2, r.stderr)
+    t.has(r.stderr, "ERROR:")
+    t.has(r.stderr, ".devaccel-review-scratch")
+    t.eq(sorted(os.listdir(tree)), [".env", "a.py"])
+
+
+@case()
+def audit_devaccel_review_refuses_home_cwd_root_and_parents(t):
+    for target in (t.home, t.repo, Path("/"), t.tmp):
+        if target != Path("/") and target != t.tmp:
+            (Path(target) / ".devaccel-review-scratch").write_text("")   # 印があっても守る場所は消さない
+        keep = sorted(os.listdir(target))
+        r = subprocess.run([sys.executable, "-I", str(PLUGIN / "scripts" / "devaccel-review.py")], input="diff\n",
+                           env={**t.env, "DEVACCEL_REVIEW_TREE": str(target), "DEVACCEL_PR_TITLE": "t"},
+                           cwd=t.repo, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        t.eq(r.returncode, 2, f"{target}: {r.stderr}")
+        t.has(r.stderr, "ERROR:")
+        t.eq(sorted(os.listdir(target)), keep, f"{target} の中身が変わった")
+
+
+@case()
+def audit_devaccel_review_marked_tree_is_stripped(t):
+    tree = t.mkdir("copy2")
+    t.put({"a.py": "x\n", ".env": "K=v\n", ".git/config": "c\n", "CLAUDE.md": "i\n", ".devaccel-review-scratch": ""}, tree)
+    r = _review_script(t, tree)
+    t.eq(r.returncode, 0, r.stderr)
+    t.eq(sorted(os.listdir(tree)), ["a.py"])
 
 
 if __name__ == "__main__":

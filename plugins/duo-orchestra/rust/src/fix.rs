@@ -433,8 +433,8 @@ pub fn run_with_test(env: &Env, argv: &[String]) -> i32 {
     };
     let have_bwrap = which("bwrap").is_some();
     if c.sandbox != "0" && !have_bwrap {
-        // 箱なしで黙って進めない（守りが agy の deny 設定だけになる）。箱なしは利用者が AGY_SANDBOX=0 で選ぶ
-        die("ERROR: bwrap（bubblewrap）が無いので箱を作れない。入れる（例: apt install bubblewrap）か、箱なしで動かすなら利用者の判断で AGY_SANDBOX=0", 2);
+        // 箱なしで黙って進めない（守りが agy の deny 設定だけになる）。箱なしにするかは利用者が決める
+        die("ERROR: bwrap（bubblewrap）が無いので箱を作れない。入れる（例: apt install bubblewrap）か、利用者に見せて判断を仰ぐ", 2);
     }
     let use_box = c.sandbox != "0" && have_bwrap;
     let unboxed_ok = std::env::var("AGY_TEST_UNBOXED").map(|v| v == "1").unwrap_or(false);
@@ -521,12 +521,12 @@ pub fn run_with_test(env: &Env, argv: &[String]) -> i32 {
         final_log = rel(&log, &env.root);
         // 手直しで書かれた中身も含め、run_one と同じ点検・同じ隠す一覧（同じ cover）で箱を組む
         let (_f, skipped, hits) = crate::scan::inspect_dir(&dir, use_box, &[env.root.clone()], &[]);
-        if !hits.is_empty() && !allow_secrets {
+        if crate::scan::must_block(&hits, allow_secrets) {
             say("BLOCKED: テストを流す前の点検で、秘密情報らしいもの・点検しきれないものがある（手直しで書かれた可能性）");
             for h in hits.iter().take(20) {
                 say(&format!("  {}", h));
             }
-            say("ユーザーに見せて確認すること。問題なければ --allow-secrets を付けて呼び直す");
+            say("ユーザーに見せて判断を仰ぐこと（司令塔が自分で回避しない）");
             record_test_route(kind.as_deref(), model, base, &rids, false, total_start, Some("blocked"));
             return 4;
         }

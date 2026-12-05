@@ -127,7 +127,7 @@ pub fn cfg() -> &'static Config {
     })
 }
 
-pub const WRITE_COMMANDS_DEFAULT: &str = "ls cat grep find python3 pytest uv";
+pub const WRITE_COMMANDS_DEFAULT: &str = "ls cat grep find";
 
 /// 道具の置き場（存在しないものは箱に足さない）。.rustup が無いと箱の中の cargo が「rustup could not choose a version」で落ちる
 pub const HOME_RO_DEFAULT: [&str; 13] = [

@@ -1,6 +1,6 @@
 {
   "name": "duo-orchestra",
-  "version": "1.0.4",
+  "version": "1.1.0",
   "description": "Opus を指揮役に、Claude の部下（Haiku・Sonnet・Opus）と Gemini（Hydrogen / Neon / Carbon）へ低コストで仕事を振る",
   "author": {
     "name": "Taka"
